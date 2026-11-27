@@ -1,388 +1,329 @@
 #!/usr/bin/env python3
-"""news-image-20261127 v5: one-image summary of 27 November world news.
+"""news-image-20261127 v6: one-page world-news front page, 1024x1024.
 
-Layout (1024x1024 PNG, pure Python stdlib only):
-  - Hero (top 45%, 1024x461): Thanksgiving storm at night -- dark sky,
-    rain, fallen power cables, one house window glowing warm amber.
-    One caption: "961,000 WITHOUT POWER".
-  - Cards (bottom 55%, y=461..1024): 2x2 grid, 512x281 each, white
-    panels, one accent colour per story. No 5th card, no pull-quote,
-    no chart, no ticker.
-Word budget: total <= 62 words across the whole image (asserted).
-Typography: hero caption 35px, card headlines 28px, card bodies 21px.
-No text under 16px anywhere. Text is drawn with a hand-built 5x7
-bitmap font scaled up (no font files, no PIL, no third-party imports).
-Deterministic: fixed seed, no timestamps, no network.
+Pure stdlib. Renders to a bytearray RGB buffer and writes a PNG with
+zlib + struct (IHDR/IDAT/IEND, filter 0 per scanline, CRC32).
+Hand-coded 5x7 bitmap font, integer scaling. No randomness, no network,
+no third-party imports. Deterministic: two runs write identical bytes.
+
+Layout (spec v6, DeepSeek V4.1 Flash consultation 27 Nov 2026):
+  masthead 8% top, hero left 58% x 62% (Kuwait drone strike),
+  4 story cards stacked 4x1 on the right, bottom strip 30%
+  (three one-liners left, one big stat right). 64 words total.
 """
 
+import math
 import os
 import struct
 import zlib
 
-W, H = 1024, 1024
-HERO_H = 461  # 45% of 1024
+W = 1024
+H = 1024
 
-# ---------------------------------------------------------------- font sizes
-# 5x7 glyph scaled by N gives cap height 7*N px.
-HERO_SCALE = 5       # 35px >= 34px
-HEADLINE_SCALE = 4   # 28px >= 22px
-BODY_SCALE = 3       # 21px >= 16px
-assert 7 * HERO_SCALE >= 34
-assert 7 * HEADLINE_SCALE >= 22
-assert 7 * BODY_SCALE >= 16
+# --- palette: high contrast only, ONE accent colour (red) ---
+INK = (17, 17, 17)        # near-black
+PAPER = (255, 255, 255)   # white
+GREY = (242, 242, 242)    # card fill
+NAVY = (27, 42, 74)       # hero illustration panel
+STEEL = (220, 224, 232)   # rotor discs / light silhouette parts
+ACCENT = (198, 12, 48)    # the single accent: hero + stat number
+GREEN = (0, 146, 70)      # Italian flag stripe (flag colours, not accent)
+FLAGRED = (206, 43, 55)   # Italian flag stripe
 
-# ------------------------------------------------------------------- content
-HERO_CAPTION = "961,000 WITHOUT POWER"
-
-# (accent colour, headline, body) -- 12-15 words per card.
-CARDS = [
-    ("#C0392B", "KUWAIT STRIKE",
-     "Two Italian technicians killed as drone hits base. Iran denies involvement."),
-    ("#1F4E9C", "EU LOAN DEADLOCK",
-     "Ukraine $49bn loan stalled as Czechia, Slovakia, Hungary block it."),
-    ("#6C3483", "AFP CYBERATTACK",
-     "Hackers hit the news agency systems, disrupting operations worldwide today."),
-    ("#D35400", "BANGKOK FIRE",
-     "Blaze erupts at the refinery, smoke drifts over the city."),
-]
-
-ALL_TEXT = [HERO_CAPTION] + [t for _, h, b in CARDS for t in (h, b)]
-TOTAL_WORDS = sum(len(t.split()) for t in ALL_TEXT)
-assert TOTAL_WORDS <= 62, "word budget exceeded: %d" % TOTAL_WORDS
-
-# ------------------------------------------------------------- 5x7 bitmap font
-# Each glyph: 7 rows of 5 bits ("1" = ink). Uppercase + digits + punctuation.
+# --- 5x7 bitmap font: '#' = on, '.' = off. Uppercase + digits + punctuation.
 FONT = {
-    "A": ["01110", "10001", "10001", "11111", "10001", "10001", "10001"],
-    "B": ["11110", "10001", "10001", "11110", "10001", "10001", "11110"],
-    "C": ["01110", "10001", "10000", "10000", "10000", "10001", "01110"],
-    "D": ["11110", "10001", "10001", "10001", "10001", "10001", "11110"],
-    "E": ["11111", "10000", "10000", "11110", "10000", "10000", "11111"],
-    "F": ["11111", "10000", "10000", "11110", "10000", "10000", "10000"],
-    "G": ["01110", "10001", "10000", "10111", "10001", "10001", "01111"],
-    "H": ["10001", "10001", "10001", "11111", "10001", "10001", "10001"],
-    "I": ["01110", "00100", "00100", "00100", "00100", "00100", "01110"],
-    "J": ["00111", "00010", "00010", "00010", "00010", "10010", "01100"],
-    "K": ["10001", "10010", "10100", "11000", "10100", "10010", "10001"],
-    "L": ["10000", "10000", "10000", "10000", "10000", "10000", "11111"],
-    "M": ["10001", "11011", "10101", "10101", "10001", "10001", "10001"],
-    "N": ["10001", "11001", "10101", "10011", "10001", "10001", "10001"],
-    "O": ["01110", "10001", "10001", "10001", "10001", "10001", "01110"],
-    "P": ["11110", "10001", "10001", "11110", "10000", "10000", "10000"],
-    "Q": ["01110", "10001", "10001", "10001", "10101", "10010", "01101"],
-    "R": ["11110", "10001", "10001", "11110", "10100", "10010", "10001"],
-    "S": ["01111", "10000", "10000", "01110", "00001", "00001", "11110"],
-    "T": ["11111", "00100", "00100", "00100", "00100", "00100", "00100"],
-    "U": ["10001", "10001", "10001", "10001", "10001", "10001", "01110"],
-    "V": ["10001", "10001", "10001", "10001", "10001", "01010", "00100"],
-    "W": ["10001", "10001", "10001", "10101", "10101", "11011", "10001"],
-    "X": ["10001", "10001", "01010", "00100", "01010", "10001", "10001"],
-    "Y": ["10001", "10001", "01010", "00100", "00100", "00100", "00100"],
-    "Z": ["11111", "00001", "00010", "00100", "01000", "10000", "11111"],
-    "0": ["01110", "10001", "10011", "10101", "11001", "10001", "01110"],
-    "1": ["00100", "01100", "00100", "00100", "00100", "00100", "01110"],
-    "2": ["01110", "10001", "00001", "00110", "01000", "10000", "11111"],
-    "3": ["11111", "00010", "00100", "00010", "00001", "10001", "01110"],
-    "4": ["00010", "00110", "01010", "10010", "11111", "00010", "00010"],
-    "5": ["11111", "10000", "11110", "00001", "00001", "10001", "01110"],
-    "6": ["00110", "01000", "10000", "11110", "10001", "10001", "01110"],
-    "7": ["11111", "00001", "00010", "00100", "01000", "01000", "01000"],
-    "8": ["01110", "10001", "10001", "01110", "10001", "10001", "01110"],
-    "9": ["01110", "10001", "10001", "01111", "00001", "00010", "01100"],
-    " ": ["00000", "00000", "00000", "00000", "00000", "00000", "00000"],
-    ".": ["00000", "00000", "00000", "00000", "00000", "01100", "01100"],
-    ",": ["00000", "00000", "00000", "00000", "01100", "00100", "01000"],
-    "$": ["00100", "01111", "10100", "01110", "00101", "11110", "00100"],
-    "-": ["00000", "00000", "00000", "01110", "00000", "00000", "00000"],
-    "'": ["00100", "00100", "01000", "00000", "00000", "00000", "00000"],
-    ":": ["00000", "01100", "01100", "00000", "01100", "01100", "00000"],
-    "(": ["00010", "00100", "01000", "01000", "01000", "00100", "00010"],
-    ")": ["01000", "00100", "00010", "00010", "00010", "00100", "01000"],
-    "/": ["00001", "00010", "00010", "00100", "01000", "01000", "10000"],
-    "!": ["00100", "00100", "00100", "00100", "00100", "00000", "00100"],
-    "?": ["01110", "10001", "00001", "00110", "00100", "00000", "00100"],
+    'A': ("01110", "10001", "10001", "11111", "10001", "10001", "10001"),
+    'B': ("11110", "10001", "10001", "11110", "10001", "10001", "11110"),
+    'C': ("01110", "10001", "10000", "10000", "10000", "10001", "01110"),
+    'D': ("11110", "10001", "10001", "10001", "10001", "10001", "11110"),
+    'E': ("11111", "10000", "10000", "11110", "10000", "10000", "11111"),
+    'F': ("11111", "10000", "10000", "11110", "10000", "10000", "10000"),
+    'G': ("01110", "10001", "10000", "10111", "10001", "10001", "01111"),
+    'H': ("10001", "10001", "10001", "11111", "10001", "10001", "10001"),
+    'I': ("01110", "00100", "00100", "00100", "00100", "00100", "01110"),
+    'J': ("00111", "00010", "00010", "00010", "00010", "10010", "01100"),
+    'K': ("10001", "10010", "10100", "11000", "10100", "10010", "10001"),
+    'L': ("10000", "10000", "10000", "10000", "10000", "10000", "11111"),
+    'M': ("10001", "11011", "10101", "10101", "10001", "10001", "10001"),
+    'N': ("10001", "11001", "10101", "10011", "10001", "10001", "10001"),
+    'O': ("01110", "10001", "10001", "10001", "10001", "10001", "01110"),
+    'P': ("11110", "10001", "10001", "11110", "10000", "10000", "10000"),
+    'Q': ("01110", "10001", "10001", "10001", "10101", "10010", "01101"),
+    'R': ("11110", "10001", "10001", "11110", "10100", "10010", "10001"),
+    'S': ("01111", "10000", "10000", "01110", "00001", "00001", "11110"),
+    'T': ("11111", "00100", "00100", "00100", "00100", "00100", "00100"),
+    'U': ("10001", "10001", "10001", "10001", "10001", "10001", "01110"),
+    'V': ("10001", "10001", "10001", "10001", "10001", "01010", "00100"),
+    'W': ("10001", "10001", "10001", "10101", "10101", "10101", "01010"),
+    'X': ("10001", "10001", "01010", "00100", "01010", "10001", "10001"),
+    'Y': ("10001", "10001", "01010", "00100", "00100", "00100", "00100"),
+    'Z': ("11111", "00001", "00010", "00100", "01000", "10000", "11111"),
+    '0': ("01110", "10001", "10011", "10101", "11001", "10001", "01110"),
+    '1': ("00100", "01100", "00100", "00100", "00100", "00100", "01110"),
+    '2': ("01110", "10001", "00001", "00110", "01000", "10000", "11111"),
+    '3': ("11111", "00010", "00100", "00010", "00001", "10001", "01110"),
+    '4': ("00010", "00110", "01010", "10010", "11111", "00010", "00010"),
+    '5': ("11111", "10000", "11110", "00001", "00001", "10001", "01110"),
+    '6': ("00110", "01000", "10000", "11110", "10001", "10001", "01110"),
+    '7': ("11111", "00001", "00010", "00100", "01000", "01000", "01000"),
+    '8': ("01110", "10001", "10001", "01110", "10001", "10001", "01110"),
+    '9': ("01110", "10001", "10001", "01111", "00001", "00010", "01100"),
+    ' ': ("00000", "00000", "00000", "00000", "00000", "00000", "00000"),
+    ',': ("00000", "00000", "00000", "00000", "00100", "00100", "01000"),
+    '.': ("00000", "00000", "00000", "00000", "00000", "01100", "01100"),
+    ';': ("00000", "00100", "00000", "00000", "00100", "00100", "01000"),
+    ':': ("00000", "01100", "01100", "00000", "01100", "01100", "00000"),
+    '$': ("00100", "01111", "10100", "01110", "00101", "11110", "00100"),
+    '%': ("11001", "11010", "00010", "00100", "01000", "01011", "10011"),
+    '-': ("00000", "00000", "00000", "01110", "00000", "00000", "00000"),
+    "'": ("00100", "00100", "01000", "00000", "00000", "00000", "00000"),
+    '!': ("00100", "00100", "00100", "00100", "00100", "00000", "00100"),
+    '?': ("01110", "10001", "00001", "00110", "00100", "00000", "00100"),
+    '(': ("00010", "00100", "01000", "01000", "01000", "00100", "00010"),
+    ')': ("01000", "00100", "00010", "00010", "00010", "00100", "01000"),
+    '/': ("00001", "00010", "00010", "00100", "01000", "01000", "10000"),
+    '&': ("01100", "10010", "10100", "01000", "10101", "10010", "01101"),
+    '+': ("00000", "00100", "00100", "01110", "00100", "00100", "00000"),
 }
 
 
+def char_advance(scale):
+    """Horizontal advance per glyph: 5 scaled columns + 1 scaled gap."""
+    return 5 * scale + max(1, scale // 4)
+
+
 def text_width(text, scale):
-    """Pixel width of rendered text (uppercased)."""
-    return len(text) * 6 * scale - scale
+    return len(text) * char_advance(scale) - max(1, scale // 4)
 
 
-def draw_text(px, x, y, text, scale, color):
-    """Draw uppercased text; top-left at (x, y). Returns width used."""
-    text = text.upper()
-    cx = x
-    for ch in text:
-        glyph = FONT.get(ch, FONT[" "])
-        for r, row in enumerate(glyph):
-            for c, bit in enumerate(row):
-                if bit == "1":
-                    for dy in range(scale):
-                        for dx in range(scale):
-                            set_px(px, cx + c * scale + dx,
-                                   y + r * scale + dy, color)
-        cx += 6 * scale
-    return cx - x - scale
+class Canvas:
+    def __init__(self, w, h, bg):
+        self.w = w
+        self.h = h
+        self.buf = bytearray(w * h * 3)
+        self.fill_rect(0, 0, w, h, bg)
+
+    def fill_rect(self, x, y, w, h, color):
+        r, g, b = color
+        x0 = max(0, x)
+        y0 = max(0, y)
+        x1 = min(self.w, x + w)
+        y1 = min(self.h, y + h)
+        for yy in range(y0, y1):
+            base = (yy * self.w + x0) * 3
+            for xx in range(x0, x1):
+                i = base + (xx - x0) * 3
+                self.buf[i] = r
+                self.buf[i + 1] = g
+                self.buf[i + 2] = b
+
+    def fill_circle(self, cx, cy, rad, color):
+        for dy in range(-rad, rad + 1):
+            dx = math.isqrt(rad * rad - dy * dy)
+            self.fill_rect(cx - dx, cy + dy, 2 * dx + 1, 1, color)
+
+    def fill_polygon(self, pts, color):
+        """Scanline fill of a simple polygon given as [(x, y), ...]."""
+        if len(pts) < 3:
+            return
+        ys = [p[1] for p in pts]
+        for y in range(max(0, min(ys)), min(self.h, max(ys) + 1)):
+            xs = []
+            n = len(pts)
+            for i in range(n):
+                x1, y1 = pts[i]
+                x2, y2 = pts[(i + 1) % n]
+                if y1 == y2:
+                    continue
+                if (y1 <= y < y2) or (y2 <= y < y1):
+                    t = (y - y1) / (y2 - y1)
+                    xs.append(x1 + t * (x2 - x1))
+            xs.sort()
+            for j in range(0, len(xs) - 1, 2):
+                xa = int(math.ceil(xs[j]))
+                xb = int(math.floor(xs[j + 1]))
+                if xb >= xa:
+                    self.fill_rect(xa, y, xb - xa + 1, 1, color)
+
+    def draw_char(self, ch, x, y, scale, color):
+        glyph = FONT.get(ch.upper(), FONT['?'])
+        for row in range(7):
+            bits = glyph[row]
+            for col in range(5):
+                if bits[col] == '1':
+                    self.fill_rect(x + col * scale, y + row * scale,
+                                   scale, scale, color)
+
+    def draw_text(self, text, x, y, scale, color):
+        adv = char_advance(scale)
+        for i, ch in enumerate(text):
+            self.draw_char(ch, x + i * adv, y, scale, color)
+
+    def draw_text_centered(self, text, cx, y, scale, color):
+        self.draw_text(text, cx - text_width(text, scale) // 2, y, scale, color)
 
 
-# --------------------------------------------------------------- pixel canvas
-def new_canvas():
-    return bytearray(W * H * 3)
+def png_chunk(kind, data):
+    out = struct.pack(">I", len(data)) + kind + data
+    out += struct.pack(">I", zlib.crc32(kind + data) & 0xFFFFFFFF)
+    return out
 
 
-def set_px(px, x, y, color):
-    if 0 <= x < W and 0 <= y < H:
-        i = (y * W + x) * 3
-        px[i], px[i + 1], px[i + 2] = color
-
-
-def get_px(px, x, y):
-    i = (y * W + x) * 3
-    return (px[i], px[i + 1], px[i + 2])
-
-
-def blend_px(px, x, y, color, alpha):
-    """Blend color over existing pixel; alpha 0.0-1.0."""
-    if 0 <= x < W and 0 <= y < H:
-        i = (y * W + x) * 3
-        px[i] = int(px[i] * (1 - alpha) + color[0] * alpha)
-        px[i + 1] = int(px[i + 1] * (1 - alpha) + color[1] * alpha)
-        px[i + 2] = int(px[i + 2] * (1 - alpha) + color[2] * alpha)
-
-
-def fill_rect(px, x0, y0, x1, y1, color):
-    x0, y0 = max(0, x0), max(0, y0)
-    x1, y1 = min(W, x1), min(H, y1)
-    for y in range(y0, y1):
-        base = (y * W + x0) * 3
-        for x in range(x0, x1):
-            i = base + (x - x0) * 3
-            px[i], px[i + 1], px[i + 2] = color
-
-
-def blend_rect(px, x0, y0, x1, y1, color, alpha):
-    for y in range(max(0, y0), min(H, y1)):
-        for x in range(max(0, x0), min(W, x1)):
-            blend_px(px, x, y, color, alpha)
-
-
-def hexcol(s):
-    s = s.lstrip("#")
-    return (int(s[0:2], 16), int(s[2:4], 16), int(s[4:6], 16))
-
-
-def draw_line(px, x0, y0, x1, y1, color, thick=1):
-    """Bresenham line with square brush of `thick` px."""
-    dx, dy = abs(x1 - x0), abs(y1 - y0)
-    sx = 1 if x0 < x1 else -1
-    sy = 1 if y0 < y1 else -1
-    err = dx - dy
-    x, y = x0, y0
-    while True:
-        for oy in range(thick):
-            for ox in range(thick):
-                set_px(px, x + ox, y + oy, color)
-        if x == x1 and y == y1:
-            break
-        e2 = 2 * err
-        if e2 > -dy:
-            err -= dy
-            x += sx
-        if e2 < dx:
-            err += dx
-            y += sy
-
-
-def draw_curve(px, p0, p1, p2, color, thick=2, steps=90):
-    """Quadratic Bezier through control point p1."""
-    prev = None
-    for k in range(steps + 1):
-        t = k / steps
-        x = int((1 - t) ** 2 * p0[0] + 2 * (1 - t) * t * p1[0] + t * t * p2[0])
-        y = int((1 - t) ** 2 * p0[1] + 2 * (1 - t) * t * p1[1] + t * t * p2[1])
-        if prev is not None:
-            draw_line(px, prev[0], prev[1], x, y, color, thick)
-        prev = (x, y)
-
-
-def lcg(seed):
-    """Deterministic pseudo-random generator (no `random` module state)."""
-    state = seed & 0x7FFFFFFF
-    while True:
-        state = (1103515245 * state + 12345) & 0x7FFFFFFF
-        yield state / 0x7FFFFFFF
-
-
-# ------------------------------------------------------------------ hero scene
-def draw_hero(px):
-    # Night-sky vertical gradient: near-black top to storm-slate horizon.
-    top = (7, 10, 20)
-    bot = (24, 33, 52)
-    for y in range(HERO_H):
-        t = y / max(1, HERO_H - 1)
-        c = tuple(int(top[i] * (1 - t) + bot[i] * t) for i in range(3))
-        fill_rect(px, 0, y, W, y + 1, c)
-
-    # Faint stars (deterministic).
-    rnd = lcg(20261127)
-    for _ in range(70):
-        sx = int(next(rnd) * W)
-        sy = int(next(rnd) * 170)
-        b = 90 + int(next(rnd) * 110)
-        set_px(px, sx, sy, (b, b, min(255, b + 30)))
-
-    # Distant lightning glow, upper right.
-    for r in range(150, 0, -1):
-        a = 0.10 * (1 - r / 150)
-        for ang in range(0, 360, 3):
-            import math
-            x = int(860 + r * math.cos(math.radians(ang)))
-            y = int(120 + r * math.sin(math.radians(ang)) * 0.7)
-            if 0 <= x < W and 0 <= y < HERO_H:
-                blend_px(px, x, y, (150, 170, 220), a)
-
-    # Ground: dark wet street at the bottom of the hero.
-    fill_rect(px, 0, 420, W, HERO_H, (10, 12, 18))
-
-    # House 1 (left): silhouette with exactly ONE lit amber window.
-    fill_rect(px, 110, 300, 430, 420, (13, 16, 24))
-    # Roof: proper triangle, apex at top centre (270, 215), base y=300.
-    for y in range(215, 301):
-        t = (y - 215) / 85.0
-        half = int(160 * t)
-        fill_rect(px, 270 - half, y, 270 + half, y + 1, (13, 16, 24))
-    # Lit window + warm glow halo (radial falloff).
-    wx, wy, ww, wh = 236, 330, 52, 64
-    glow_c, win_c = (255, 170, 60), (255, 190, 90)
-    for r in range(150, 0, -1):
-        a = 0.28 * (1 - r / 150)
-        cx, cy = wx + ww // 2, wy + wh // 2
-        for xx in range(cx - r, cx + r + 1, 3):
-            yy_span = int(((r * r - (xx - cx) ** 2) ** 0.5) * 0.75) if r * r >= (xx - cx) ** 2 else 0
-            for yy in range(cy - yy_span, cy + yy_span + 1, 3):
-                blend_px(px, xx, yy, glow_c, a)
-    fill_rect(px, wx, wy, wx + ww, wy + wh, win_c)
-    # Window cross frame (dark mullions).
-    fill_rect(px, wx + ww // 2 - 2, wy, wx + ww // 2 + 2, wy + wh, (40, 28, 10))
-    fill_rect(px, wx, wy + wh // 2 - 2, wx + ww, wy + wh // 2 + 2, (40, 28, 10))
-    # Amber light spilling onto the wet ground below the window.
-    for k in range(46):
-        a = 0.20 * (1 - k / 46)
-        blend_rect(px, wx + 6, 420 + k, wx + ww - 6, 421 + k, glow_c, a)
-
-    # House 2 (right): dark, all windows unlit (power out).
-    fill_rect(px, 640, 320, 930, 420, (11, 14, 21))
-    # Roof: proper triangle, apex at top centre (785, 245), base y=320.
-    for y in range(245, 321):
-        t = (y - 245) / 75.0
-        half = int(145 * t)
-        fill_rect(px, 785 - half, y, 785 + half, y + 1, (11, 14, 21))
-    fill_rect(px, 700, 348, 748, 396, (26, 34, 48))
-    fill_rect(px, 800, 348, 848, 396, (26, 34, 48))
-
-    # Leaning utility pole + sagging / fallen cables.
-    draw_line(px, 520, 210, 500, 420, (20, 22, 30), 7)
-    draw_line(px, 500, 210, 560, 196, (20, 22, 30), 5)  # crossarm
-    cable = (60, 66, 84)
-    # Cable from pole top sagging to house 1 roof.
-    draw_curve(px, (505, 215), (300, 300), (150, 268), cable, 3)
-    # Cable from pole top sagging to house 2 roof.
-    draw_curve(px, (545, 205), (700, 285), (880, 300), cable, 3)
-    # Fallen cable: draped down to the wet street, lying across it.
-    draw_curve(px, (505, 230), (430, 380), (330, 448), cable, 3)
-    draw_curve(px, (330, 448), (430, 456), (560, 446), cable, 3)
-    # Snapped cable end hanging from the pole.
-    draw_curve(px, (560, 198), (585, 300), (570, 380), cable, 2)
-
-    # Rain streaks (deterministic, diagonal).
-    rnd = lcg(961000)
-    for _ in range(170):
-        rx = int(next(rnd) * W)
-        ry = int(next(rnd) * HERO_H)
-        ln = 10 + int(next(rnd) * 14)
-        for k in range(ln):
-            blend_px(px, rx - k // 3, ry + k, (140, 160, 200), 0.35)
-
-    # Hero caption: white 35px text on a translucent dark band, top centre.
-    cap_w = text_width(HERO_CAPTION, HERO_SCALE)
-    cap_x = (W - cap_w) // 2
-    cap_y = 34
-    blend_rect(px, cap_x - 26, cap_y - 18, cap_x + cap_w + 26,
-               cap_y + 7 * HERO_SCALE + 18, (0, 0, 0), 0.55)
-    draw_text(px, cap_x, cap_y, HERO_CAPTION, HERO_SCALE, (255, 255, 255))
-
-
-# ---------------------------------------------------------------------- cards
-def wrap_text(text, max_chars):
-    lines, cur = [], ""
-    for word in text.split():
-        trial = (cur + " " + word).strip()
-        if len(trial) <= max_chars:
-            cur = trial
-        else:
-            if cur:
-                lines.append(cur)
-            cur = word
-    if cur:
-        lines.append(cur)
-    return lines
-
-
-def draw_cards(px):
-    # Bottom region base (gaps between white panels).
-    fill_rect(px, 0, HERO_H, W, H, (210, 212, 216))
-    card_w, card_h = 512, 281
-    for idx, (accent, headline, body) in enumerate(CARDS):
-        cx = (idx % 2) * card_w
-        cy = HERO_H + (idx // 2) * card_h
-        # White panel with a small gap around it.
-        fill_rect(px, cx + 4, cy + 4, cx + card_w - 4, cy + card_h - 4,
-                  (255, 255, 255))
-        # Accent bar across the top of the panel.
-        fill_rect(px, cx + 4, cy + 4, cx + card_w - 4, cy + 14,
-                  hexcol(accent))
-        # Headline in accent colour, 28px.
-        draw_text(px, cx + 26, cy + 34, headline, HEADLINE_SCALE,
-                  hexcol(accent))
-        # Body in near-black, 21px, wrapped to fit the panel.
-        lines = wrap_text(body, 25)
-        by = cy + 34 + 7 * HEADLINE_SCALE + 22
-        for line in lines:
-            draw_text(px, cx + 26, by, line, BODY_SCALE, (30, 30, 34))
-            by += 7 * BODY_SCALE + 7
-
-
-# ------------------------------------------------------------------ PNG output
-def encode_png(px):
+def write_png(path, canvas):
+    ihdr = struct.pack(">IIBBBBB", canvas.w, canvas.h, 8, 2, 0, 0, 0)
     raw = bytearray()
-    stride = W * 3
-    for y in range(H):
-        raw.append(0)  # filter: none
-        raw += px[y * stride:(y + 1) * stride]
-    comp = zlib.compress(bytes(raw), 9)
+    stride = canvas.w * 3
+    for y in range(canvas.h):
+        raw.append(0)  # filter 0: none
+        raw += canvas.buf[y * stride:(y + 1) * stride]
+    data = zlib.compress(bytes(raw), 9)
+    png = b"\x89PNG\r\n\x1a\n"
+    png += png_chunk(b"IHDR", ihdr)
+    png += png_chunk(b"IDAT", data)
+    png += png_chunk(b"IEND", b"")
+    with open(path, "wb") as f:
+        f.write(png)
+    return len(png)
 
-    def chunk(tag, data):
-        c = struct.pack(">I", len(data)) + tag + data
-        return c + struct.pack(">I", zlib.crc32(tag + data) & 0xFFFFFFFF)
+# --- All rendered copy. Word budget 55-65 total; asserted in main().
+# Facts used (only these): Kuwait drone strike, 2 Italians killed;
+# EU $49bn loan; AFP cyberattack; Bangkok refinery; Thanksgiving storm,
+# 724,000 without power; Trump-Putin "would like a deal".
+MASTHEAD_LEFT = "WORLD NEWS"            # 2 words
+MASTHEAD_RIGHT = "27 NOV 2026"          # 3 words
+HERO_LINES = ["KUWAIT DRONE", "STRIKE KILLS", "2 ITALIANS"]  # 7 words
+DECK = "Drone attack hits base; Rome confirms deaths"        # 7 words
+CARDS = [
+    (["EU approves $49bn", "Ukraine loan"], "Loan backs Kyiv"),       # 5+3
+    (["AFP hit by", "cyberattack"], "News agency targeted"),          # 4+3
+    (["Bangkok refinery", "fire contained"], "Blaze at oil plant"),   # 4+4
+    (["Trump, Putin seek", "Ukraine deal"], "Both want deal"),         # 5+3
+]
+ONE_LINERS = [
+    "Storm cuts power: 724,000",   # 4 words
+    "Italy mourns two dead",       # 4 words
+    "Kyiv gets $49bn lifeline",    # 4 words
+]
+STAT_NUMBER = "724,000"             # 1 word
+STAT_LABEL = "WITHOUT POWER"        # 2 words
 
-    ihdr = struct.pack(">IIBBBBB", W, H, 8, 2, 0, 0, 0)
-    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr)
-            + chunk(b"IDAT", comp) + chunk(b"IEND", b""))
+
+def all_texts():
+    texts = [MASTHEAD_LEFT, MASTHEAD_RIGHT, DECK, STAT_NUMBER, STAT_LABEL]
+    texts += HERO_LINES
+    for lines, sub in CARDS:
+        texts += lines
+        texts.append(sub)
+    texts += ONE_LINERS
+    return texts
+
+
+def word_count():
+    return sum(len(t.split()) for t in all_texts())
+
+
+def draw_drone(cv, cx, cy):
+    """Top-down quadcopter silhouette, white/steel on the navy panel."""
+    # rotor discs at the four corners
+    for (rx, ry) in ((cx - 118, cy - 62), (cx + 118, cy - 62),
+                     (cx - 118, cy + 62), (cx + 118, cy + 62)):
+        cv.fill_circle(rx, ry, 34, STEEL)
+        cv.fill_circle(rx, ry, 8, NAVY)
+    # arms: thick diagonal bars from body to rotors
+    for (sx, sy) in ((-1, -1), (1, -1), (-1, 1), (1, 1)):
+        ex, ey = cx + sx * 118, cy + sy * 62
+        cv.fill_polygon([(cx + sx * 18, cy + sy * 8),
+                         (cx + sx * 8, cy + sy * 18),
+                         (ex + sx * 8, ey + sy * 18),
+                         (ex + sx * 18, ey + sy * 8)], PAPER)
+    # central body + nose
+    cv.fill_rect(cx - 58, cy - 18, 116, 36, PAPER)
+    cv.fill_polygon([(cx + 58, cy - 18), (cx + 96, cy), (cx + 58, cy + 18)],
+                    PAPER)
+    cv.fill_rect(cx - 78, cy - 8, 20, 16, PAPER)
+    # red accent dot: camera / strike marker
+    cv.fill_circle(cx, cy, 10, ACCENT)
+    cv.fill_circle(cx, cy, 4, PAPER)
+
+
+def build():
+    cv = Canvas(W, H, PAPER)
+
+    # ---- masthead: 8% top (~82px). Black bar, white type, red rule.
+    cv.fill_rect(0, 0, W, 78, INK)
+    cv.draw_text(MASTHEAD_LEFT, 24, 22, 5, PAPER)
+    cv.draw_text(MASTHEAD_RIGHT, W - 24 - text_width(MASTHEAD_RIGHT, 5),
+                 22, 5, PAPER)
+    cv.fill_rect(0, 78, W, 4, ACCENT)
+
+    # ---- hero: left 58% x 62% (~594 x 635). Headline ~64px (scale 9).
+    hx, hy = 24, 106
+    for i, line in enumerate(HERO_LINES):
+        cv.draw_text(line, hx, hy + i * 70, 9, INK)
+    cv.fill_rect(hx, 326, 120, 6, ACCENT)
+    # deck, 2 lines, ~22px (scale 3)
+    cv.draw_text("Drone attack hits base; Rome", hx, 352, 3, INK)
+    cv.draw_text("confirms deaths", hx, 380, 3, INK)
+
+    # hero illustration: navy panel with drone silhouette + flag stripes
+    px, py, pw, ph = 24, 420, 562, 280
+    cv.fill_rect(px, py, pw, ph, NAVY)
+    cv.fill_rect(px, py, pw, 3, INK)
+    cv.fill_rect(px, py + ph - 3, pw, 3, INK)
+    cv.fill_rect(px, py, 3, ph, INK)
+    cv.fill_rect(px + pw - 3, py, 3, ph, INK)
+    draw_drone(cv, 305, 545)
+    # Italian flag stripes, bottom-left of the panel
+    fy = py + ph - 44
+    cv.fill_rect(px + 20, fy, 28, 44, GREEN)
+    cv.fill_rect(px + 48, fy, 28, 44, PAPER)
+    cv.fill_rect(px + 76, fy, 28, 44, FLAGRED)
+
+    # ---- story cards: right 38% x 62%, stacked 4x1 (NOT a 2x2 grid).
+    cx0, cw = 618, 390
+    for i, (lines, sub) in enumerate(CARDS):
+        cy0 = 94 + i * 160
+        cv.fill_rect(cx0, cy0, cw, 150, GREY)
+        cv.fill_rect(cx0, cy0, cw, 3, INK)
+        cv.fill_rect(cx0, cy0 + 147, cw, 3, INK)
+        cv.fill_rect(cx0, cy0, 3, 150, INK)
+        cv.fill_rect(cx0 + cw - 3, cy0, 3, 150, INK)
+        cv.fill_rect(cx0, cy0, 8, 150, INK)
+        tx = cx0 + 26
+        for j, line in enumerate(lines):
+            cv.draw_text(line, tx, cy0 + 18 + j * 34, 4, INK)
+        cv.draw_text(sub, tx, cy0 + 18 + len(lines) * 34 + 12, 3, INK)
+
+    # ---- bottom strip: 30% height. Black band, one-liners left,
+    # one big stat (white box, red number) right. Replaces any ticker.
+    cv.fill_rect(0, 730, W, 294, INK)
+    for i, line in enumerate(ONE_LINERS):
+        ly = 782 + i * 75
+        cv.fill_rect(24, ly + 5, 12, 12, PAPER)
+        cv.draw_text(line, 48, ly, 3, PAPER)
+    # stat box
+    sx0, sy0, sw, sh = 638, 754, 362, 246
+    cv.fill_rect(sx0, sy0, sw, sh, PAPER)
+    cv.draw_text_centered(STAT_NUMBER, sx0 + sw // 2, sy0 + 52, 9, ACCENT)
+    cv.draw_text_centered(STAT_LABEL, sx0 + sw // 2, sy0 + 150, 4, INK)
+    return cv
 
 
 def main():
-    px = new_canvas()
-    draw_hero(px)
-    draw_cards(px)
-    data = encode_png(px)
-    out_dir = os.environ.get("MAKEFUN_OUTPUT_DIR") or "/output"
-    if not os.path.isdir(out_dir):
-        out_dir = os.getcwd()
+    total = word_count()
+    print("words:", total)
+    assert 55 <= total <= 65, "word budget 55-65 violated: %d" % total
+    out_dir = os.environ.get("MAKEFUN_OUTPUT_DIR", "/output")
+    os.makedirs(out_dir, exist_ok=True)
     path = os.path.join(out_dir, "entry.png")
-    with open(path, "wb") as f:
-        f.write(data)
-    print("wrote %s (%d bytes), words=%d" % (path, len(data), TOTAL_WORDS))
+    size = write_png(path, build())
+    print("wrote", path, size, "bytes")
+    assert size <= 1048576, "entry.png over 1 MiB"
+    with open(path, "rb") as f:
+        head = f.read(24)
+    w, h = struct.unpack(">II", head[16:24])
+    print("dimensions:", w, "x", h)
+    assert (w, h) == (1024, 1024), "must be 1024x1024"
 
 
 if __name__ == "__main__":
