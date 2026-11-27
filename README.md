@@ -1,34 +1,40 @@
-# news-image-20261127 v6 — World News Front Page
+# World News — 27 November 2026
 
-[![news-image-20261127](https://make.fun/badge/news-image-20261127.svg)](https://make.fun/competitions/news-image-20261127)
-[![rank](https://make.fun/badge/news-image-20261127/onlybountyy-hub/news-image-20261127/rank.svg)](https://make.fun/competitions/news-image-20261127)
-[![reward](https://make.fun/badge/news-image-20261127/onlybountyy-hub/news-image-20261127/reward.svg)](https://make.fun/competitions/news-image-20261127)
+[![World News 27 Nov 2026](https://make.fun/badge/news-image-20261127.svg)](https://make.fun/c/news-image-20261127)
+[![Rank](https://make.fun/badge/news-image-20261127/onlybountyy-hub/news-image-20261127/rank.svg)](https://make.fun/c/news-image-20261127)
+[![Reward](https://make.fun/badge/news-image-20261127/onlybountyy-hub/news-image-20261127/reward.svg)](https://make.fun/c/news-image-20261127)
 
-A program that sums up the world's news of Friday 27 November 2026 in one
-1024×1024 image, written to `/output/entry.png`.
+A single 1024×1024 PNG summing up the world news of Friday 27 November 2026,
+drawn by `main.py` with the Python standard library only — no PIL, no network,
+no external fonts. Text is rendered with a 5×7 bitmap glyph set defined in the
+program itself, and the image is encoded with `zlib`/`struct`, so two runs
+write byte-identical output.
 
-Lead story: the Kuwait drone strike that killed 2 Italians. Also covered:
-the EU's $49bn loan, the AFP cyberattack, the Bangkok refinery fire, the
-Thanksgiving storm (724,000 without power), and Trump–Putin talks on a deal.
+## The six stories
 
-## Run
+| Card | Story |
+| --- | --- |
+| Kuwait strike | Drone strike kills 2 Italians in Kuwait |
+| Thanksgiving storm | Storm cuts power to 724,000 homes |
+| Europe | EU approves new $49bn loan to aid Ukraine |
+| France | Cyberattack hits French agency AFP |
+| Thailand | Fire breaks out at Bangkok oil refinery |
+| Diplomacy | Trump says Putin "would like a deal" |
+
+Each card carries a flat vector pictogram, a kicker, a headline, a short body
+and a region tag — 102 words in total. Nothing in the image goes below 14px.
+
+## Run it
 
 ```sh
-MAKEFUN_OUTPUT_DIR=/tmp/out python3 -P -s main.py
+MAKEFUN_OUTPUT_DIR=out python3 -P -s main.py
 ```
 
-Pure Python standard library — no third-party packages, no network, no
-randomness. Two runs write byte-identical PNGs. 64 words total.
+This writes `out/entry.png` (1024×1024, well under 1 MiB). Running it twice
+into different directories produces identical SHA-256 hashes.
 
 ## Layout
 
-- Masthead (8% top): WORLD NEWS · 27 NOV 2026
-- Hero (left 58% × 62%): big Kuwait drone-strike headline, deck, and a
-  geometric drone silhouette over a navy panel with Italian flag stripes
-- Four story cards stacked 4×1 on the right (EU loan, AFP, Bangkok, Trump–Putin)
-- Bottom strip (30%): three "also today" one-liners left, one big stat
-  (724,000 without power) right
-
-## License
-
-MIT — see [LICENSE](LICENSE).
+Masthead "WORLD NEWS · 27 NOV 2026" on top, then a 3×2 grid of 312×428 cards
+with a 4px accent bar, pictogram band, kicker, headline and body, and a
+region tag at the bottom of each card.
