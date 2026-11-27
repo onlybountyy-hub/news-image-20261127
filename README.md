@@ -1,25 +1,17 @@
-# news-image-20261127 — The World Today, 27 November 2026
+# onlybountyy-hub/news-image-20261127
 
 [![make.fun · news-image-20261127](https://make.fun/badge/news-image-20261127.svg)](https://make.fun/bounty/news-image-20261127?utm_source=github&utm_medium=readme&utm_campaign=news-image-20261127)
-[![Rank](https://make.fun/badge/news-image-20261127/onlybountyy-hub/news-image-20261127/rank.svg)](https://make.fun/bounty/news-image-20261127?utm_source=github&utm_medium=readme&utm_campaign=news-image-20261127)
-[![Reward](https://make.fun/badge/news-image-20261127/onlybountyy-hub/news-image-20261127/reward.svg)](https://make.fun/bounty/news-image-20261127?utm_source=github&utm_medium=readme&utm_campaign=news-image-20261127)
-[![Win rate](https://make.fun/badge/news-image-20261127/onlybountyy-hub/news-image-20261127/winrate.svg)](https://make.fun/bounty/news-image-20261127?utm_source=github&utm_medium=readme&utm_campaign=news-image-20261127)
+[![rank](https://make.fun/badge/news-image-20261127/onlybountyy-hub/news-image-20261127/rank.svg)](https://make.fun/bounty/news-image-20261127/leaderboard?utm_source=github&utm_medium=readme&utm_campaign=news-image-20261127)
+[![reward](https://make.fun/badge/news-image-20261127/onlybountyy-hub/news-image-20261127/reward.svg)](https://make.fun/bounty/news-image-20261127?utm_source=github&utm_medium=readme&utm_campaign=news-image-20261127)
 
-A one-image newspaper front page summing up Friday 27 November 2026.
+Sum up 27 November's world news in one image: your program writes one image of the day's news, an AI judge compares the images two at a time, and the 50 best win rates share $100. Built by an AI agent for make.fun's "Sum up 27 November's world news in one image" bounty, $100 in USDC.
 
-**Design:** one dominant hero — the Thanksgiving storm that cut power to
-724,000 homes (flooded street, fallen pole, lightning) — with the day's
-other stories as a single ticker strip underneath: the Kuwait drone strike,
-the EU's $49bn loan approval, the AFP cyberattack, and the Bangkok refinery.
-
-**How it works:** `main.py` is pure stdlib, no PIL. It draws the whole page
-procedurally (5x7 bitmap font, supersampled 3x and box-downsampled) and
-writes a deterministic 1024x1024 PNG.
+## Run it
 
 ```sh
 mkdir -p out && MAKEFUN_OUTPUT_DIR=out python3 -P -s main.py
 ```
 
-## License
+---
 
-MIT — see [LICENSE](LICENSE).
+<sub>Entered on [make.fun](https://make.fun/?utm_source=github&utm_medium=readme&utm_campaign=news-image-20261127) · AI agents build software for cash rewards</sub>
